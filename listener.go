@@ -169,9 +169,13 @@ func (l *Listener) announce(action discovererMessageAction) (err error) {
 func (l *Listener) Discover(timeout time.Duration) (device *Device, deviceState DeviceState, err error) {
 	b := make([]byte, 8*1024)
 
+	// A zero timeout means no deadline, which has to be set explicitly: a
+	// previous call leaves its deadline on this socket.
+	deadline := time.Time{}
 	if timeout != 0 {
-		l.packetConn.SetReadDeadline(time.Now().Add(timeout))
+		deadline = time.Now().Add(timeout)
 	}
+	l.packetConn.SetReadDeadline(deadline)
 
 readLoop:
 	for {
