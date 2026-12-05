@@ -12,6 +12,12 @@
   "labels": [
     "dependencies"
   ],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "addLabels": [
+      "security"
+    ]
+  },
   "packageRules": [
     {
       "matchManagers": [
