@@ -28,8 +28,7 @@ type MainConnection struct {
 
 	errorC chan error
 
-	// done is closed when the reading loop stops. lastErr is why it stopped.
-	done    chan struct{}
+	// lastErr is set when the reading loop stops, and is why it stopped.
 	lastErr error
 
 	reference int64
@@ -50,20 +49,13 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 		msgConn:         msgConn,
 		errorC:          make(chan error, 1),
 		offeredServices: offeredServices,
-		done:            make(chan struct{}),
 	}
 
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 
-		for {
-			select {
-			case <-ticker.C:
-			case <-mainConn.done:
-				return
-			}
-
+		for range ticker.C {
 			// TODO - we're always returning zero as timestamp here just like SoundSwitch does, we still need to implement the behavior Resolume Arena
 			mainConn.lock.Lock()
 			ref := mainConn.reference
@@ -94,7 +86,6 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 				close(mainConn.servicesC)
 				mainConn.servicesC = nil
 			}
-			close(mainConn.done)
 			mainConn.lock.Unlock()
 		}()
 		for {
@@ -162,6 +153,14 @@ func (conn *MainConnection) RequestServices() (retval []*Service, err error) {
 	conn.lock.Unlock()
 
 	if err = conn.requestServices(); err != nil {
+		// Nobody is going to read this channel. The reading loop would block on
+		// the next announcement holding the lock.
+		conn.lock.Lock()
+		if conn.servicesC == serviceC {
+			conn.servicesC = nil
+		}
+		conn.lock.Unlock()
+
 		return
 	}
 
