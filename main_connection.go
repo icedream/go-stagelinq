@@ -28,6 +28,10 @@ type MainConnection struct {
 
 	errorC chan error
 
+	// done is closed when the reading loop stops. lastErr is why it stopped.
+	done    chan struct{}
+	lastErr error
+
 	reference int64
 }
 
@@ -46,17 +50,25 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 		msgConn:         msgConn,
 		errorC:          make(chan error, 1),
 		offeredServices: offeredServices,
+		done:            make(chan struct{}),
 	}
 
 	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+
 		for {
-			<-time.After(250 * time.Millisecond)
+			select {
+			case <-ticker.C:
+			case <-mainConn.done:
+				return
+			}
 
 			// TODO - we're always returning zero as timestamp here just like SoundSwitch does, we still need to implement the behavior Resolume Arena
 			mainConn.lock.Lock()
 			ref := mainConn.reference
 			mainConn.lock.Unlock()
-			if err = mainConn.msgConn.WriteMessage(&referenceMessage{
+			if err := mainConn.msgConn.WriteMessage(&referenceMessage{
 				TokenPrefixedMessage: messages.TokenPrefixedMessage{
 					Token: messages.Token(mainConn.token),
 				},
@@ -75,10 +87,15 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 				mainConn.errorC <- err
 				close(mainConn.errorC)
 			}
+
+			mainConn.lock.Lock()
+			mainConn.lastErr = err
 			if mainConn.servicesC != nil {
 				close(mainConn.servicesC)
 				mainConn.servicesC = nil
 			}
+			close(mainConn.done)
+			mainConn.lock.Unlock()
 		}()
 		for {
 			var msg messages.Message
@@ -131,16 +148,24 @@ func (conn *MainConnection) Close() (err error) {
 
 // RequestServices asks the device to return other TCP ports it is listening on and which services it provides on them.
 func (conn *MainConnection) RequestServices() (retval []*Service, err error) {
+	conn.lock.Lock()
+	if conn.lastErr != nil {
+		err = conn.lastErr
+		conn.lock.Unlock()
+		return
+	}
+	// The receiving channel has to be in place before the request goes out: our
+	// reading loop can deliver the answer to it before we get back here.
+	serviceC := make(chan *Service)
+	conn.servicesC = serviceC
+	conn.atLeastOneServiceReceived = false
+	conn.lock.Unlock()
+
 	if err = conn.requestServices(); err != nil {
 		return
 	}
 
-	conn.lock.Lock()
-	serviceC := make(chan *Service)
-	conn.servicesC = serviceC
-	conn.atLeastOneServiceReceived = false
 	services := []*Service{}
-	conn.lock.Unlock()
 
 	for service := range serviceC {
 		services = append(services, service)
