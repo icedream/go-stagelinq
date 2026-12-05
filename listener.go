@@ -56,7 +56,8 @@ type Listener struct {
 	packetConn        net.PacketConn
 	token             Token
 	port              uint16
-	shutdownCond      *sync.Cond
+	shutdownC         chan struct{}
+	shutdownLock      sync.Mutex
 	shutdownWaitGroup sync.WaitGroup
 }
 
@@ -68,8 +69,17 @@ func (l *Listener) Token() Token {
 
 // Close shuts down the listener.
 func (l *Listener) Close() error {
-	// notify goroutines we are going to shut down and wait for them to finish
-	l.shutdownCond.Broadcast()
+	// notify goroutines we are going to shut down and wait for them to finish.
+	// The lock keeps AnnounceEvery from joining the wait group while we are
+	// already waiting for it.
+	l.shutdownLock.Lock()
+	select {
+	case <-l.shutdownC:
+	default:
+		close(l.shutdownC)
+	}
+	l.shutdownLock.Unlock()
+
 	l.shutdownWaitGroup.Wait()
 
 	return l.packetConn.Close()
@@ -85,24 +95,23 @@ func (l *Listener) Announce() error {
 // It will automatically terminate once this listener is shut down.
 // A recommended value for the interval is 1 second.
 func (l *Listener) AnnounceEvery(interval time.Duration) {
-	shutdownC := make(chan interface{}, 1)
-
-	// make Close() wait for us
+	// make Close() wait for us, unless it already happened
+	l.shutdownLock.Lock()
+	select {
+	case <-l.shutdownC:
+		l.shutdownLock.Unlock()
+		return
+	default:
+	}
 	l.shutdownWaitGroup.Add(1)
-
-	// listen for shutdown signal broadcast, forward it to our own channel
-	go func() {
-		l.shutdownCond.L.Lock()
-		defer l.shutdownCond.L.Unlock()
-		l.shutdownCond.Wait()
-		shutdownC <- nil
-	}()
+	l.shutdownLock.Unlock()
 
 	go func() {
 		defer l.shutdownWaitGroup.Done()
 
 		// timestamp for when to send next announcement
 		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 
 		// do first announcement immediately
 		l.Announce()
@@ -115,7 +124,7 @@ func (l *Listener) AnnounceEvery(interval time.Duration) {
 					return
 				}
 				// NOTE - Considering AnnounceEvery is a fire-and-forget command we're ignoring other errors here for now. Not sure how to properly handle them otherwise atm.
-			case <-shutdownC:
+			case <-l.shutdownC:
 				return
 			}
 		}
@@ -267,7 +276,7 @@ func ListenWithConfiguration(listenerConfig *ListenerConfiguration) (listener *L
 		softwareName:    listenerConfig.SoftwareName,
 		softwareVersion: listenerConfig.SoftwareVersion,
 		token:           token,
-		shutdownCond:    sync.NewCond(&sync.Mutex{}),
+		shutdownC:       make(chan struct{}),
 	}
 
 	return
