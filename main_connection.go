@@ -28,6 +28,9 @@ type MainConnection struct {
 
 	errorC chan error
 
+	// lastErr is set when the reading loop stops, and is why it stopped.
+	lastErr error
+
 	reference int64
 }
 
@@ -49,14 +52,15 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 	}
 
 	go func() {
-		for {
-			<-time.After(250 * time.Millisecond)
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
 
+		for range ticker.C {
 			// TODO - we're always returning zero as timestamp here just like SoundSwitch does, we still need to implement the behavior Resolume Arena
 			mainConn.lock.Lock()
 			ref := mainConn.reference
 			mainConn.lock.Unlock()
-			if err = mainConn.msgConn.WriteMessage(&referenceMessage{
+			if err := mainConn.msgConn.WriteMessage(&referenceMessage{
 				TokenPrefixedMessage: messages.TokenPrefixedMessage{
 					Token: messages.Token(mainConn.token),
 				},
@@ -75,10 +79,14 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 				mainConn.errorC <- err
 				close(mainConn.errorC)
 			}
+
+			mainConn.lock.Lock()
+			mainConn.lastErr = err
 			if mainConn.servicesC != nil {
 				close(mainConn.servicesC)
 				mainConn.servicesC = nil
 			}
+			mainConn.lock.Unlock()
 		}()
 		for {
 			var msg messages.Message
@@ -131,16 +139,32 @@ func (conn *MainConnection) Close() (err error) {
 
 // RequestServices asks the device to return other TCP ports it is listening on and which services it provides on them.
 func (conn *MainConnection) RequestServices() (retval []*Service, err error) {
-	if err = conn.requestServices(); err != nil {
+	conn.lock.Lock()
+	if conn.lastErr != nil {
+		err = conn.lastErr
+		conn.lock.Unlock()
 		return
 	}
-
-	conn.lock.Lock()
+	// The receiving channel has to be in place before the request goes out: our
+	// reading loop can deliver the answer to it before we get back here.
 	serviceC := make(chan *Service)
 	conn.servicesC = serviceC
 	conn.atLeastOneServiceReceived = false
-	services := []*Service{}
 	conn.lock.Unlock()
+
+	if err = conn.requestServices(); err != nil {
+		// Nobody is going to read this channel. The reading loop would block on
+		// the next announcement holding the lock.
+		conn.lock.Lock()
+		if conn.servicesC == serviceC {
+			conn.servicesC = nil
+		}
+		conn.lock.Unlock()
+
+		return
+	}
+
+	services := []*Service{}
 
 	for service := range serviceC {
 		services = append(services, service)
