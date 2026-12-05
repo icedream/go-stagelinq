@@ -43,7 +43,8 @@ func makeEAASDiscoveryAddress(ip net.IP) *net.UDPAddr {
 type Discoverer struct {
 	packetConn        net.PacketConn
 	token             Token
-	shutdownCond      *sync.Cond
+	shutdownC         chan struct{}
+	shutdownLock      sync.Mutex
 	shutdownWaitGroup sync.WaitGroup
 }
 
@@ -51,8 +52,17 @@ type Discoverer struct {
 //
 // Call this after you're done using [Discoverer] to free up its resources.
 func (l *Discoverer) Shutdown() error {
-	// notify goroutines we are going to shut down and wait for them to finish
-	l.shutdownCond.Broadcast()
+	// notify goroutines we are going to shut down and wait for them to finish.
+	// The lock keeps ScanEvery from joining the wait group while we are already
+	// waiting for it.
+	l.shutdownLock.Lock()
+	select {
+	case <-l.shutdownC:
+	default:
+		close(l.shutdownC)
+	}
+	l.shutdownLock.Unlock()
+
 	l.shutdownWaitGroup.Wait()
 
 	return l.packetConn.Close()
@@ -67,24 +77,23 @@ func (l *Discoverer) Scan() error {
 // at given interval. It will automatically terminate once this listener is shut
 // down. A recommended value for the interval is 5 seconds.
 func (l *Discoverer) ScanEvery(interval time.Duration) {
-	shutdownC := make(chan interface{}, 1)
-
-	// make Close() wait for us
+	// make Shutdown() wait for us, unless it already happened
+	l.shutdownLock.Lock()
+	select {
+	case <-l.shutdownC:
+		l.shutdownLock.Unlock()
+		return
+	default:
+	}
 	l.shutdownWaitGroup.Add(1)
-
-	// listen for shutdown signal broadcast, forward it to our own channel
-	go func() {
-		l.shutdownCond.L.Lock()
-		defer l.shutdownCond.L.Unlock()
-		l.shutdownCond.Wait()
-		shutdownC <- nil
-	}()
+	l.shutdownLock.Unlock()
 
 	go func() {
 		defer l.shutdownWaitGroup.Done()
 
 		// timestamp for when to send next broadcast
 		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 
 		// do first broadcast immediately to save time
 		l.Scan()
@@ -100,7 +109,7 @@ func (l *Discoverer) ScanEvery(interval time.Duration) {
 				// Considering BeaconEvery is a fire-and-forget command we're
 				// ignoring other errors here for now. Not sure how to properly
 				// handle them otherwise atm.
-			case <-shutdownC:
+			case <-l.shutdownC:
 				return
 			}
 		}
@@ -140,9 +149,13 @@ func (l *Discoverer) sendBroadcast() (err error) {
 func (l *Discoverer) Discover(timeout time.Duration) (device *Device, err error) {
 	b := make([]byte, 8*1024)
 
+	// A zero timeout means no deadline, which has to be set explicitly: a
+	// previous call leaves its deadline on this socket.
+	deadline := time.Time{}
 	if timeout != 0 {
-		l.packetConn.SetReadDeadline(time.Now().Add(timeout))
+		deadline = time.Now().Add(timeout)
 	}
+	l.packetConn.SetReadDeadline(deadline)
 
 	var n int
 	n, _, err = l.packetConn.ReadFrom(b)
@@ -202,8 +215,8 @@ func NewDiscovererWithConfiguration(
 	}
 
 	discoverer = &Discoverer{
-		packetConn:   packetConn,
-		shutdownCond: sync.NewCond(&sync.Mutex{}),
+		packetConn: packetConn,
+		shutdownC:  make(chan struct{}),
 	}
 
 	return
