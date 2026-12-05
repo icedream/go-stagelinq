@@ -45,13 +45,15 @@ func NewStateMapConnection(conn net.Conn, token Token) (smc *StateMapConnection,
 	// Announce our TCP source port to the device before subscribing. This
 	// registers the port the device should use to push state updates back
 	// to us (the callback/return channel).
-	msgConn.WriteMessage(&serviceAnnouncementMessage{
+	if err = msgConn.WriteMessage(&serviceAnnouncementMessage{
 		TokenPrefixedMessage: messages.TokenPrefixedMessage{
 			Token: messages.Token(token),
 		},
 		Service: "StateMap",
 		Port:    socket.GetPort(conn.LocalAddr()),
-	})
+	}); err != nil {
+		return
+	}
 
 	go func() {
 		var err error

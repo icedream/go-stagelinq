@@ -36,13 +36,15 @@ func NewBeatInfoConnection(conn net.Conn, token Token) (bic *BeatInfoConnection,
 	}
 
 	// perform in-protocol service request
-	msgConn.WriteMessage(&serviceAnnouncementMessage{
+	if err = msgConn.WriteMessage(&serviceAnnouncementMessage{
 		TokenPrefixedMessage: messages.TokenPrefixedMessage{
 			Token: messages.Token(token),
 		},
 		Service: "BeatInfo",
 		Port:    socket.GetPort(conn.LocalAddr()),
-	})
+	}); err != nil {
+		return
+	}
 
 	go func() {
 		var err error
