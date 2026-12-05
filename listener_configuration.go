@@ -14,6 +14,11 @@ type ListenerConfiguration struct {
 	// If this is not set, no timeout will occur.
 	DiscoveryTimeout time.Duration
 
+	// MainTCPPort is the TCP port announced in our discovery packets, the port a
+	// peer dials to ask which services this process offers. Zero, the default,
+	// announces no port. [Listener.ServeServices] sets it to the port it binds.
+	MainTCPPort uint16
+
 	// Name is the name under which we announce ourselves to the network.
 	// For example, Resolute uses the computer user name here, and Denon devices use their identifying abbreviation (the Prime 4 uses "prime4").
 	Name string

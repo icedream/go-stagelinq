@@ -21,6 +21,11 @@ type MainConnection struct {
 	token   Token
 	msgConn *messageConnection
 
+	// targetToken is the token the peer announced itself under. A connection we
+	// opened to a device knows it from discovery; a device connecting to us
+	// tells us in its first message.
+	targetToken Token
+
 	offeredServices []*Service
 
 	servicesC                 chan *Service
@@ -43,6 +48,7 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 
 	mainConn := &MainConnection{
 		token:           token,
+		targetToken:     targetToken,
 		msgConn:         msgConn,
 		errorC:          make(chan error, 1),
 		offeredServices: offeredServices,
@@ -55,12 +61,17 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 			// TODO - we're always returning zero as timestamp here just like SoundSwitch does, we still need to implement the behavior Resolume Arena
 			mainConn.lock.Lock()
 			ref := mainConn.reference
+			target := mainConn.targetToken
 			mainConn.lock.Unlock()
-			if err = mainConn.msgConn.WriteMessage(&referenceMessage{
+			if target == zeroToken {
+				// Nothing to reference yet: the peer has not told us its token.
+				continue
+			}
+			if err := mainConn.msgConn.WriteMessage(&referenceMessage{
 				TokenPrefixedMessage: messages.TokenPrefixedMessage{
 					Token: messages.Token(mainConn.token),
 				},
-				Token2:    messages.Token(targetToken),
+				Token2:    messages.Token(target),
 				Reference: ref,
 			}); err != nil {
 				return
@@ -90,6 +101,19 @@ func newMainConnection(conn net.Conn, token Token, targetToken Token, offeredSer
 			func() {
 				mainConn.lock.Lock()
 				defer mainConn.lock.Unlock()
+
+				if mainConn.targetToken == zeroToken {
+					var sender Token
+					switch v := msg.(type) {
+					case *serviceAnnouncementMessage:
+						sender = Token(v.Token)
+					case *servicesRequestMessage:
+						sender = Token(v.Token)
+					}
+					if sender != zeroToken && sender != mainConn.token {
+						mainConn.targetToken = sender
+					}
+				}
 
 				switch v := msg.(type) {
 				case *serviceAnnouncementMessage:

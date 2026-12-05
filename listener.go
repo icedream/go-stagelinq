@@ -59,6 +59,12 @@ type Listener struct {
 	shutdownC         chan struct{}
 	shutdownLock      sync.Mutex
 	shutdownWaitGroup sync.WaitGroup
+
+	// serveLock guards what devices can dial us on: the main connection
+	// listener and the connections accepted on it.
+	serveLock       sync.Mutex
+	tcpListener     net.Listener
+	mainConnections []*MainConnection
 }
 
 // Token returns our token that is being announced to the StagelinQ network.
@@ -80,7 +86,25 @@ func (l *Listener) Close() error {
 	}
 	l.shutdownLock.Unlock()
 
+	// stop accepting devices before waiting for the accept loop to notice
+	l.serveLock.Lock()
+	tcpListener := l.tcpListener
+	l.tcpListener = nil
+	l.serveLock.Unlock()
+
+	if tcpListener != nil {
+		tcpListener.Close()
+	}
+
 	l.shutdownWaitGroup.Wait()
+
+	l.serveLock.Lock()
+	mainConnections := l.mainConnections
+	l.mainConnections = nil
+	l.serveLock.Unlock()
+	for _, mainConn := range mainConnections {
+		mainConn.Close()
+	}
 
 	return l.packetConn.Close()
 }
@@ -147,7 +171,7 @@ func (l *Listener) announce(action discovererMessageAction) (err error) {
 			Token: messages.Token(l.token),
 		},
 		Action: action,
-		Port:   l.port,
+		Port:   l.announcedPort(),
 	}
 	b := new(bytes.Buffer)
 	err = m.WriteMessageTo(b)
@@ -276,6 +300,7 @@ func ListenWithConfiguration(listenerConfig *ListenerConfiguration) (listener *L
 		softwareName:    listenerConfig.SoftwareName,
 		softwareVersion: listenerConfig.SoftwareVersion,
 		token:           token,
+		port:            listenerConfig.MainTCPPort,
 		shutdownC:       make(chan struct{}),
 	}
 
