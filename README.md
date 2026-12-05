@@ -13,6 +13,7 @@ An example application is provided that, if running successfully, will output in
 - Automatically discover StagelinQ-compatible devices on the network
 - Access state map information such as currently playing track metadata, fader values, etc.
 - Access live beat stream information such as current beat, total beats, bpm, and timeline position.
+- Offer your own services to devices, which dial the main TCP port we announce during discovery.
 
 ## Stability
 
